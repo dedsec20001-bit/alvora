@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>ALVora tests</title></head>
+<body>
+<div id="top"></div><div id="main"></div><div id="tabs"></div><div id="layer"></div><input type="file" id="importFile" hidden>
+<pre id="out">running</pre>
+<script>localStorage.clear();</script>
+<script src="app.js"></script>
+<script>
+(() => {
+  const { Money, Calc, range, shift, periodLabel, decodeBackup, encodeBackup, colorToInt, intToColor } = window.ALVora;
+  const NB = ' ', res = [];
+  const eq = (name, got, exp) => res.push((JSON.stringify(got) === JSON.stringify(exp) ? 'OK   ' : 'FAIL ') + name + (JSON.stringify(got) === JSON.stringify(exp) ? '' : `  got=${JSON.stringify(got)} exp=${JSON.stringify(exp)}`));
+  const ep = (y, m, d) => Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+  try {
+    eq('format', Money.format(123450, 'RUB'), `1${NB}234,50${NB}₽`);
+    eq('format neg', Money.format(-500, 'USD'), `−5${NB}$`);
+    eq('format plus', Money.format(1200, 'RUB', true), `+12${NB}₽`);
+    eq('format big', Money.format(100000007, 'EUR'), `1${NB}000${NB}000,07${NB}€`);
+    eq('parse 12,5', Money.parse('12,5'), 1250);
+    eq('parse 0.29', Money.parse('0.29'), 29);
+    eq('parse -3', Money.parse('-3'), -300);
+    eq('parse round', Money.parse('1,005'), 101);
+    eq('parse bad', Money.parse('abc'), null);
+    eq('parse 1e5', Money.parse('1e5'), null);
+    eq('plain', Money.plain(1250), '12,50');
+    eq('calc', Calc.eval('100+25,5-3'), 12250);
+    eq('calc trailing', Calc.eval('100+'), 10000);
+    eq('calc lead op', Calc.eval('+5'), null);
+    eq('calc double op', Calc.eval('5++5'), null);
+    let e = ''; ['0', '5', ',', '2', '5', '9'].forEach((k) => e = Calc.input(e, k));
+    eq('keypad', e, '5,25');
+    eq('keypad op replace', Calc.input('5-', '+'), '5+');
+    eq('keypad comma', Calc.input('', ','), '0,');
+    eq('keypad no ops', Calc.input('12', '+', false), '12');
+    eq('month range', range({ kind: 'month', anchor: ep(2026, 2, 10) }), [ep(2026, 2, 1), ep(2026, 2, 28)]);
+    eq('week range', range({ kind: 'week', anchor: ep(2026, 12, 16) }), [ep(2026, 12, 14), ep(2026, 12, 20)]);
+    eq('shift month', periodLabel(shift({ kind: 'month', anchor: ep(2026, 1, 31) }, 1)), 'Февраль 2026');
+    eq('week label', periodLabel({ kind: 'week', anchor: ep(2026, 12, 16) }), '14 дек – 20 дек');
+    eq('color roundtrip', intToColor(colorToInt('#E57373')), '#E57373');
+    eq('android color int', colorToInt('#E57373'), -1739917);
+    // Копия из Android-формата
+    const android = JSON.stringify({ app: 'koshel', version: 1,
+      accounts: [{ id: 1, name: 'Наличные', currency: 'RUB', initial: 1000, color: -1739917, icon: '👛', position: 0 }],
+      categories: [{ id: 3, name: 'Кафе', type: 0, color: -1739917, icon: '☕', budget: 0, position: 0 }],
+      tx: [{ id: 5, type: 0, amount: 300, accountId: 1, toAccountId: null, toAmount: null, categoryId: 3, date: 20000, note: '', createdAt: 1 }] });
+    const b = decodeBackup(android);
+    eq('decode android', [b.accounts[0].color, b.txs[0].amount, b.nextId], ['#E57373', 300, 6]);
+    let threw = false; try { decodeBackup('{"app":"other"}'); } catch (x) { threw = true; }
+    eq('reject foreign', threw, true);
+    eq('encode app tag', JSON.parse(encodeBackup()).app, 'koshel');
+  } catch (err) { res.push('ERROR ' + err.message + '\n' + err.stack); }
+  document.getElementById('out').textContent = res.join('\n') + `\n\n${res.filter((r) => r.startsWith('OK')).length}/${res.length} passed`;
+})();
+</script>
+</body></html>
