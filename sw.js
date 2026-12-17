@@ -1,10 +1,11 @@
 // Офлайн-режим: файлы приложения кэшируются при первой загрузке.
 // При выпуске новой версии поменяйте VERSION — старый кэш удалится.
-const VERSION = 'alvora-web-0.2.0';
+const VERSION = 'alvora-web-0.5.0';
 const FILES = [
   './',
   './index.html',
   './styles.css',
+  './icons.js',
   './app.js',
   './manifest.webmanifest',
   './icons/icon-180.png',

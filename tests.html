@@ -4,9 +4,9 @@
 <div id="top"></div><div id="main"></div><div id="tabs"></div><div id="layer"></div><input type="file" id="importFile" hidden>
 <pre id="out">running</pre>
 <script>localStorage.clear();</script>
-<script src="app.js"></script>
+<script src="icons.js"></script><script src="app.js"></script>
 <script>
-(() => {
+(async () => {
   const { Money, Calc, range, shift, periodLabel, decodeBackup, encodeBackup, colorToInt, intToColor } = window.ALVora;
   const NB = ' ', res = [];
   const eq = (name, got, exp) => res.push((JSON.stringify(got) === JSON.stringify(exp) ? 'OK   ' : 'FAIL ') + name + (JSON.stringify(got) === JSON.stringify(exp) ? '' : `  got=${JSON.stringify(got)} exp=${JSON.stringify(exp)}`));
@@ -48,6 +48,100 @@
     let threw = false; try { decodeBackup('{"app":"other"}'); } catch (x) { threw = true; }
     eq('reject foreign', threw, true);
     eq('encode app tag', JSON.parse(encodeBackup()).app, 'koshel');
+    eq('legacy emoji → key', [b.accounts[0].icon, b.categories[0].icon], ['wallet', 'cafe']);
+    eq('old backup: empty calendar', [b.payments.length, b.marks.length, b.notes.length, b.categories[0].parentId, b.accounts[0].kind], [0, 0, 0, null, 0]);
+
+    // Даты платежей: 31-е в коротком месяце, как в Java plusMonths
+    const { Planner, addMonths, demoData, migrate, debt } = window.ALVora;
+    eq('addMonths 31 jan → 28 feb', addMonths(ep(2026, 1, 31), 1), ep(2026, 2, 28));
+    eq('addMonths across year', addMonths(ep(2026, 11, 30), 3), ep(2027, 2, 28));
+    const rent = { id: 1, name: 'Аренда', amount: 100, start: ep(2026, 1, 31), repeat: 2, count: 0, paidBefore: 0 };
+    eq('monthly from 31st', Planner.occurrences(rent, ep(2026, 1, 1), ep(2026, 4, 30)), [ep(2026, 1, 31), ep(2026, 2, 28), ep(2026, 3, 31), ep(2026, 4, 30)]);
+    const loan = { id: 2, name: 'Кредит', amount: 1000, start: ep(2026, 1, 10), repeat: 2, count: 12, paidBefore: 9 };
+    eq('loan limited', Planner.occurrences(loan, ep(2026, 1, 1), ep(2027, 12, 31)).length, 3);
+    eq('loan progress', Planner.progress(loan, [{ paymentId: 2, due: ep(2026, 1, 10), txId: null }]), { total: 12, paid: 10, left: 2, leftSum: 2000, frac: 10 / 12 });
+    eq('once', Planner.occurrences({ ...rent, repeat: 0 }, ep(2026, 1, 1), ep(2027, 1, 1)), [ep(2026, 1, 31)]);
+    eq('weekly', Planner.occurrences({ ...rent, repeat: 1, start: ep(2026, 12, 1) }, ep(2026, 12, 1), ep(2026, 12, 31)).length, 5);
+    eq('next skips paid', Planner.next(rent, [{ paymentId: 1, due: ep(2026, 1, 31) }], ep(2026, 1, 1)), ep(2026, 2, 28));
+
+    // Пример данных: проходит проверку копии туда и обратно, суммы подкатегорий идут в родителя
+    const d = demoData();
+    const real = window.ALVora.db;
+    Object.assign(real, d);
+    const round = decodeBackup(encodeBackup());
+    eq('demo roundtrip', [round.txs.length, round.payments.length, round.categories.filter((c) => c.parentId != null).length, round.accounts.length],
+      [d.txs.length, d.payments.length, 4, 5]);
+    const transport = d.categories.find((c) => c.name === 'Транспорт').id;
+    const sums = window.ALVora.sumByCategory(d.txs, 0);
+    const direct = d.txs.filter((t) => t.type === 0 && d.categories.find((c) => c.id === t.categoryId)?.parentId === transport).reduce((s, t) => s + t.amount, 0);
+    eq('sub sums roll up', sums.get(transport), direct);
+    eq('no sub key in sums', [...sums.keys()].some((k) => d.categories.find((c) => c.id === k)?.parentId != null), false);
+    const credit = d.accounts.find((a) => a.kind === 3);
+    eq('debt I owe', debt(credit), { left: 42000000, total: 42000000, returned: 0, closed: false });
+    const sasha = d.accounts.find((a) => a.kind === 2);
+    eq('debt owed to me', debt(sasha).left, 300000);
+
+    // Данные версии 0.2.0 со смайликами открываются в новой
+    const old = migrate({ accounts: [{ id: 1, name: 'A', currency: 'RUB', initial: 0, color: '#E57373', icon: '💳', position: 0 }],
+      categories: [{ id: 2, name: 'B', type: 0, color: '#E57373', icon: '🛒', budget: 0, position: 0 }], txs: [], nextId: 3, settings: { theme: 'dark', currency: 'RUB' } });
+    eq('migrate 0.2.0', [old.accounts[0].icon, old.accounts[0].kind, old.categories[0].icon, old.categories[0].archived, old.payments.length, old.settings.payWriteTx, old.settings.theme],
+      ['card', 0, 'cart', false, 0, true, 'dark']);
+
+    // ---- Нажатия по интерфейсу: как это сделает человек ----
+    window.confirm = () => true;
+    const A = window.ALVora;
+    const q = (sel) => document.querySelector(sel);
+    const tap = (a, v) => { const el = q(v === undefined ? `[data-a="${a}"]` : `[data-a="${a}"][data-v="${v}"]`); if (!el) throw new Error(`нет кнопки ${a}:${v}`); el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); el.click(); };
+    const type = (id, text) => { const el = q('#' + id); el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    tap('openSettings'); tap('wipe'); tap('closeSettings');
+    const db = () => A.db;
+    const cat = (n) => db().categories.find((c) => c.name === n && c.parentId == null);
+    // Подкатегория через редактор категории
+    tap('tab', 'categories');
+    q(`[data-a="catTap"][data-v="${cat('Транспорт').id}"]`).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 600));
+    document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    eq('long press opens editor', !!q('#subName'), true);
+    type('subName', 'Такси'); tap('addSub');
+    const taxi = db().categories.find((c) => c.name === 'Такси');
+    eq('sub added', [taxi?.parentId, taxi?.color], [cat('Транспорт').id, cat('Транспорт').color]);
+    tap('closeSheet');
+    // Записать 350 ₽ в «Такси»
+    tap('catTap', cat('Транспорт').id);
+    eq('sub chips shown', !!q(`[data-a="edCat"][data-v="${taxi.id}"]`), true);
+    tap('edCat', taxi.id); tap('key', '3'); tap('key', '5'); tap('key', '0'); tap('key', '✓');
+    const t = db().txs[db().txs.length - 1];
+    eq('tx saved to sub', [t?.amount, t?.categoryId, q('#layer').innerHTML], [35000, taxi.id, '']);
+    eq('tile sums sub', q(`[data-a="catTap"][data-v="${cat('Транспорт').id}"] .amt`).textContent, `350${NB}₽`);
+    // История категории показывает операцию подкатегории
+    tap('tab', 'overview'); tap('catHistory', cat('Транспорт').id);
+    eq('category history', [q('.fchip')?.textContent.trim(), document.querySelectorAll('#main [data-a="editTx"]').length], ['Только: Транспорт', 1]);
+    tap('clearFilter');
+    // Архив категории
+    tap('tab', 'categories');
+    const kafe = cat('Кафе');
+    q(`[data-a="catTap"][data-v="${kafe.id}"]`).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 600));
+    tap('catArchiveToggle');
+    eq('category archived', [cat('Кафе').archived, !!q(`[data-a="catTap"][data-v="${kafe.id}"]`), q('.arch-row')?.textContent.trim()], [true, false, 'Архив · 1']);
+    tap('catArchive');
+    eq('archive opens', !!q(`[data-a="catEdit"][data-v="${kafe.id}"]`), true);
+    // Счёт в архив и обратно
+    tap('tab', 'accounts'); tap('accMenu', db().accounts[0].id); tap('accAct', 'archive');
+    eq('account archived', [db().accounts[0].archived, !!q(`#main [data-a="accMenu"][data-v="${db().accounts[0].id}"]`)], [true, false]);
+    // Платёж: создать, оплатить с записью расхода, снять отметку
+    tap('tab', 'calendar'); tap('newPay');
+    type('pName', 'Аренда'); type('pAmount', '25000'); tap('savePay');
+    const p = db().payments[0];
+    eq('payment saved', [p?.name, p?.amount, p?.repeat], ['Аренда', 2500000, 2]);
+    const before = db().txs.length;
+    tap('pay', `${p.id}:${p.start}`); tap('confirmPay');
+    eq('paid with tx', [db().marks.length, db().txs.length - before, !!q(`[data-a="unpay"]`)], [1, 1, true]);
+    tap('unpay', `${p.id}:${p.start}`);
+    eq('unpaid removes tx', [db().marks.length, db().txs.length], [0, before]);
+    // Заметка
+    tap('newNote'); type('noteText', 'Позвонить'); tap('saveNote');
+    eq('note saved', db().notes.map((n) => n.text), ['Позвонить']);
   } catch (err) { res.push('ERROR ' + err.message + '\n' + err.stack); }
   document.getElementById('out').textContent = res.join('\n') + `\n\n${res.filter((r) => r.startsWith('OK')).length}/${res.length} passed`;
 })();
