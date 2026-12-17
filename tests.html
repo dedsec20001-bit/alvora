@@ -77,7 +77,9 @@
     eq('sub sums roll up', sums.get(transport), direct);
     eq('no sub key in sums', [...sums.keys()].some((k) => d.categories.find((c) => c.id === k)?.parentId != null), false);
     const credit = d.accounts.find((a) => a.kind === 3);
-    eq('debt I owe', debt(credit), { left: 42000000, total: 42000000, returned: 0, closed: false });
+    const dc = debt(credit);
+    eq('debt I owe', [dc.left, dc.total, Math.round(dc.returned * 100), dc.closed], [42000000, 63000000, 33, false]);
+    eq('debt without total', debt({ ...credit, debtTotal: 0 }).total, 0);
     const sasha = d.accounts.find((a) => a.kind === 2);
     eq('debt owed to me', debt(sasha).left, 300000);
 

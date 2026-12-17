@@ -5,7 +5,7 @@
    долги, календарь платежей. Данные хранятся в localStorage этого устройства.
    Резервная копия совместима с Android-версией (тот же JSON). */
 
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const KEY = 'alvora.v1';
 const NB = '\u00A0';
 const DAY = 86400000;
@@ -225,7 +225,7 @@ const defaultSettings = () => ({ theme: 'auto', currency: 'RUB', payWriteTx: tru
 
 /** Приводит данные старых версий к текущему виду. */
 function migrate(d) {
-  d.accounts.forEach((a) => { a.icon = LEGACY[a.icon] || a.icon; a.kind ??= K.REGULAR; a.archived ??= false; });
+  d.accounts.forEach((a) => { a.icon = LEGACY[a.icon] || a.icon; a.kind ??= K.REGULAR; a.archived ??= false; a.debtTotal ??= 0; });
   d.categories.forEach((c) => { c.icon = LEGACY[c.icon] || c.icon; c.parentId ??= null; c.archived ??= false; c.budget ??= 0; });
   d.payments ??= []; d.marks ??= []; d.notes ??= [];
   d.settings = { ...defaultSettings(), ...(d.settings || {}) };
@@ -280,23 +280,17 @@ function balance(a) {
   return b;
 }
 
-/** Долг: сколько осталось вернуть (left) из всей суммы (total). */
+/**
+ * Долг: сколько осталось вернуть (left) и общая сумма (total), как в 1Money.
+ * Общая сумма задаётся вручную, только для процента: взял 100, отдал 50 — вернул 50 %.
+ * Прошлые закрытые долги на процент не влияют; без общей суммы кружка нет.
+ */
 function debt(a) {
   const b = balance(a);
-  let grow = 0;
-  for (const t of db.txs) {
-    if (a.kind === K.OWED) {
-      if (t.type === T.TRANSFER && t.toAccountId === a.id) grow += t.toAmount ?? t.amount;
-      if (t.type === T.INCOME && t.accountId === a.id) grow += t.amount;
-    } else if (a.kind === K.IOWE) {
-      if (t.type === T.TRANSFER && t.accountId === a.id) grow += t.amount;
-      if (t.type === T.EXPENSE && t.accountId === a.id) grow += t.amount;
-    }
-  }
   const left = a.kind === K.IOWE ? Math.max(-b, 0) : Math.max(b, 0);
-  const start = a.kind === K.IOWE ? Math.max(-a.initial, 0) : Math.max(a.initial, 0);
-  const total = Math.max(start + grow, left);
-  return { left, total, returned: total > 0 ? (total - left) / total : 0, closed: left === 0 };
+  const total = a.debtTotal > 0 ? a.debtTotal : 0;
+  const used = a.initial !== 0 || total > 0 || db.txs.some((t) => t.accountId === a.id || t.toAccountId === a.id);
+  return { left, total, returned: total > 0 ? Math.min(Math.max((total - left) / total, 0), 1) : 0, closed: left === 0 && used };
 }
 
 /** Суммы по категориям (подкатегории входят в родителя); только счета в основной валюте. */
@@ -320,7 +314,7 @@ function encodeBackup() {
   return JSON.stringify({
     app: 'koshel', version: 1,
     accounts: db.accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, initial: a.initial, color: colorToInt(a.color),
-      icon: a.icon, position: a.position, kind: a.kind, archived: !!a.archived })),
+      icon: a.icon, position: a.position, kind: a.kind, archived: !!a.archived, debtTotal: a.debtTotal || 0 })),
     categories: db.categories.map((c) => ({ id: c.id, name: c.name, type: c.type, color: colorToInt(c.color), icon: c.icon,
       budget: c.budget || 0, position: c.position, parentId: c.parentId ?? null, archived: !!c.archived })),
     tx: db.txs.map((t) => ({ id: t.id, type: t.type, amount: t.amount, accountId: t.accountId, toAccountId: t.toAccountId ?? null,
@@ -340,7 +334,7 @@ function decodeBackup(text) {
   const opt = (v) => (v == null ? null : num(v, 'id'));
   const icon = (s) => LEGACY[s] || String(s);
   const accounts = o.accounts.map((a) => ({ id: num(a.id, 'id'), name: String(a.name), currency: String(a.currency), initial: num(a.initial, 'initial'),
-    color: intToColor(num(a.color, 'color')), icon: icon(a.icon), position: a.position | 0, kind: [0, 1, 2, 3].includes(a.kind) ? a.kind : 0, archived: !!a.archived }));
+    color: intToColor(num(a.color, 'color')), icon: icon(a.icon), position: a.position | 0, kind: [0, 1, 2, 3].includes(a.kind) ? a.kind : 0, archived: !!a.archived, debtTotal: Number.isFinite(a.debtTotal) && a.debtTotal > 0 ? a.debtTotal : 0 }));
   const categories = o.categories.map((c) => ({ id: num(c.id, 'id'), name: String(c.name), type: num(c.type, 'type'), color: intToColor(num(c.color, 'color')),
     icon: icon(c.icon), budget: c.budget || 0, position: c.position | 0, parentId: opt(c.parentId), archived: !!c.archived }));
   const txs = o.tx.map((t) => ({ id: num(t.id, 'id'), type: num(t.type, 'type'), amount: num(t.amount, 'amount'), accountId: num(t.accountId, 'accountId'),
@@ -408,8 +402,8 @@ function demoData() {
   d.accounts[0].initial = 5000000;   // Наличные
   d.accounts[1].initial = 8500000;   // Карта
   d.accounts[2].initial = 15000000;  // Накопления
-  d.accounts.push({ id: 4, name: 'Саша', currency: 'RUB', initial: 300000, color: '#32ADE6', icon: 'lend', position: 3, kind: K.OWED, archived: false });
-  d.accounts.push({ id: 5, name: 'Кредит на машину', currency: 'RUB', initial: -42000000, color: '#C93400', icon: 'credit', position: 4, kind: K.IOWE, archived: false });
+  d.accounts.push({ id: 4, name: 'Саша', currency: 'RUB', initial: 300000, color: '#32ADE6', icon: 'lend', position: 3, kind: K.OWED, archived: false, debtTotal: 500000 });
+  d.accounts.push({ id: 5, name: 'Кредит на машину', currency: 'RUB', initial: -42000000, color: '#C93400', icon: 'credit', position: 4, kind: K.IOWE, archived: false, debtTotal: 63000000 });
   d.categories.find((c) => c.name === 'Продукты').budget = 3500000;
   d.categories.find((c) => c.name === 'Кафе').budget = 800000;
   const sub = (parent, name, icon) => {
@@ -625,11 +619,12 @@ function accountRow(a) {
 
 function debtRow(a) {
   const d = debt(a), owed = a.kind === K.OWED;
-  const sub = d.closed && d.total > 0 ? 'закрыт' : d.total > 0 ? `из ${Money.format(d.total, a.currency)}` : 'пока без суммы';
+  const sub = d.closed ? 'закрыт' : d.total > 0 ? `из ${Money.format(d.total, a.currency)}` : '';
+  const frac = d.closed ? 1 : d.returned;
   return `<button class="row" data-a="accMenu" data-v="${a.id}">${badge(a.icon, a.color, 34)}
     <span class="grow"><span class="title">${esc(a.name)}</span><span class="sub">${sub}</span></span>
     <b style="color:${owed ? GREEN : RED};font-weight:600">${Money.format(d.left, a.currency)}</b>
-    <span class="pring">${progressRing(d.returned, owed ? GREEN : '#FF9500')}<small>${Math.floor(d.returned * 100)}</small></span></button>`;
+    <span class="pring">${d.total > 0 || d.closed ? `${progressRing(frac, owed ? GREEN : '#FF9500')}<small>${Math.floor(frac * 100)}</small>` : ''}</span></button>`;
 }
 
 const actionRow = (icon, text, action, v = '') =>
@@ -658,8 +653,8 @@ function accountsView() {
       <div class="gap"></div>${group([actionRow('transfer', 'Перевод между счетами', 'transfer')])}`;
   } else {
     const debts = activeAccounts().filter(isDebt).map((a) => [a, debt(a)]);
-    const open = (kind) => debts.filter(([a, d]) => a.kind === kind && !(d.closed && d.total > 0)).map(([a]) => a);
-    const owed = open(K.OWED), iOwe = open(K.IOWE), closed = debts.filter(([, d]) => d.closed && d.total > 0).map(([a]) => a);
+    const open = (kind) => debts.filter(([a, d]) => a.kind === kind && !d.closed).map(([a]) => a);
+    const owed = open(K.OWED), iOwe = open(K.IOWE), closed = debts.filter(([, d]) => d.closed).map(([a]) => a);
     const cur = db.settings.currency, sum = (list) => list.filter((a) => a.currency === cur).reduce((s, a) => s + debt(a).left, 0);
     const assets = activeAccounts().filter((a) => !isDebt(a) && a.currency === cur).reduce((s, a) => s + balance(a), 0) + sum(owed);
     const liab = sum(iOwe);
@@ -953,9 +948,11 @@ const SHEETS = {
       ${segK([[K.REGULAR, 'Счёт'], [K.SAVINGS, 'Копилка']])}${segK([[K.OWED, 'Мне должны'], [K.IOWE, 'Я должен']])}
       <div class="field">
         <label><span>${it.kind === K.OWED ? 'Кто должен' : it.kind === K.IOWE ? 'Кому должен' : 'Название'}</span><input id="fName" maxlength="40" value="${esc(it.name)}" placeholder="Обязательно"></label>
-        <label><span>${debtKind ? 'Сумма долга' : 'Начальный остаток'}</span><input id="fNum" inputmode="decimal" value="${esc(sh.text)}" placeholder="0"></label>
+        <label><span>${!debtKind ? 'Начальный остаток' : isNew ? 'Сумма долга' : 'Долг на начало учёта'}</span><input id="fNum" inputmode="decimal" value="${esc(sh.text)}" placeholder="0"></label>
+        ${debtKind ? `<label><span>Общая сумма долга</span><input id="fTotal" inputmode="decimal" value="${esc(sh.total || '')}" placeholder="${isNew ? 'как сумма долга' : 'не задана'}"></label>` : ''}
         <label><span>Валюта</span><select id="fCur" ${used ? 'disabled' : ''}>${CURRENCIES.map((c) => `<option value="${c}" ${c === it.currency ? 'selected' : ''}>${c} ${Money.symbol(c)}</option>`).join('')}</select></label>
       </div>
+      ${debtKind ? '<p class="foot">Общая сумма — сколько всего заняли или дали в долг. По ней видно, какая часть уже возвращена. На остаток не влияет. Можно оставить пустым.</p>' : ''}
       ${used ? '<p class="foot">Валюту нельзя сменить, пока у счёта есть операции.</p>' : ''}
       ${sh.error ? `<p class="err" style="margin-top:8px">${esc(sh.error)}</p>` : ''}
       <div class="sec-h"><span>Значок</span></div>${iconGrid(ACC_ICONS, it.icon, it.color, 'fIcon')}
@@ -1153,14 +1150,18 @@ function accAction(v) {
 
 function openAccEdit(a) {
   const shown = a.kind === K.IOWE ? -a.initial : a.initial;
-  openSheet({ kind: 'accEdit', item: { ...a }, text: shown ? Money.plain(shown) : '', error: '' });
+  openSheet({ kind: 'accEdit', item: { ...a }, text: shown ? Money.plain(shown) : '', total: a.debtTotal > 0 ? Money.plain(a.debtTotal) : '', error: '' });
 }
 
 function saveAcc() {
   const it = sh.item, name = it.name.trim(), init = sh.text.trim() ? Money.parse(sh.text) : 0;
+  const total = (sh.total || '').trim() ? Money.parse(sh.total) : 0;
   if (!name) { sh.error = 'Введите название'; return renderSheet(); }
   if (init === null || (isDebt(it) && init < 0)) { sh.error = 'Неверная сумма'; return renderSheet(); }
-  const a = { ...it, name, initial: it.kind === K.IOWE ? -init : init };
+  if (total === null || total < 0) { sh.error = 'Неверная общая сумма долга'; return renderSheet(); }
+  // Новый долг без общей суммы — берём начальную сумму, чтобы сразу был кружок
+  const debtTotal = !isDebt(it) ? 0 : total > 0 ? total : !it.id ? init : 0;
+  const a = { ...it, name, initial: it.kind === K.IOWE ? -init : init, debtTotal };
   if (!a.id) { a.id = newId(); a.position = db.accounts.length; db.accounts.push(a); }
   else db.accounts[db.accounts.findIndex((x) => x.id === a.id)] = a;
   save(); closeSheet(); render();
@@ -1431,7 +1432,7 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  const t = e.target, map = { edNote: ['note'], fNum: ['text'], subName: ['sub'], pAmount: ['amount'], pCount: ['count'], pPaid: ['paidBefore'],
+  const t = e.target, map = { edNote: ['note'], fNum: ['text'], fTotal: ['total'], subName: ['sub'], pAmount: ['amount'], pCount: ['count'], pPaid: ['paidBefore'],
     payAmount: ['amount'], noteText: ['text'] };
   if (!sh) return;
   if (t.id === 'fName') sh.item.name = t.value;
